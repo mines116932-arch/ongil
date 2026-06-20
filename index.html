@@ -1,0 +1,2009 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>온길 (OnGil) - 카카오맵 기반 최적 동선 플래너</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- Canvas Confetti -->
+    <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
+    <!-- QRCode.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <!-- Kakao JavaScript SDK for KakaoTalk Share -->
+    <script src="https://t1.kakaocdn.net/kakao_js_sdk/2.6.0/kakao.min.js" xintegrity="sha384-6MFdIr0zOira1CHQkedUqJVql0YtcZA1P0nbPrQY3d/jcGf/z9zK49OWeH03s2eX" crossorigin="anonymous"></script>
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, system-ui, Roboto, sans-serif;
+        }
+        
+        /* * 마커 흔들림 방지용 고정 컨테이너 
+         * 내부 마커가 커져도 중심점(Anchor)이 변경되지 않도록 고정 
+         */
+        .marker-wrapper {
+            width: 54px;
+            height: 54px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+        }
+
+        /* Custom animated marker styling for Kakao Maps CustomOverlay */
+        .custom-center-marker {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background-color: #10b981;
+            color: white;
+            border: 3px solid white;
+            border-radius: 50%;
+            font-weight: bold;
+            box-shadow: 0 4px 10px rgba(16, 185, 129, 0.4);
+            position: relative;
+            width: 40px;
+            height: 40px;
+            z-index: 50;
+        }
+        .custom-elder-marker {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background-color: #ffffff;
+            color: #374151;
+            border: 3px solid #f59e0b;
+            border-radius: 50%;
+            font-weight: bold;
+            box-shadow: 0 4px 10px rgba(245, 158, 11, 0.3);
+            transition: all 0.3s;
+            position: relative;
+            width: 36px;
+            height: 36px;
+        }
+        .custom-elder-marker.active {
+            background-color: #3b82f6;
+            color: white;
+            border-color: white;
+            box-shadow: 0 4px 12px rgba(59, 130, 246, 0.5);
+            transform: scale(1.15);
+        }
+        .custom-elder-marker.optimized {
+            background-color: #ef4444; /* 최적경로 시 빨간색 테마 강조 */
+            color: white;
+            border-color: #fef2f2;
+            box-shadow: 0 0 15px rgba(239, 68, 68, 0.6);
+            transform: scale(1.25);
+            z-index: 60;
+        }
+        .pulse-ring {
+            position: absolute;
+            border: 3px solid #10b981;
+            border-radius: 50%;
+            height: 100%;
+            width: 100%;
+            animation: pulse 1.8s ease-out infinite;
+            opacity: 0;
+            pointer-events: none;
+        }
+        @keyframes pulse {
+            0% { transform: scale(0.6); opacity: 0; }
+            50% { opacity: 0.5; }
+            100% { transform: scale(2); opacity: 0; }
+        }
+        /* Map Popup Info Window Styling */
+        .kakaomap-popup {
+            background: white;
+            border-radius: 12px;
+            padding: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+            border: 1px solid #e5e7eb;
+            min-w-fit;
+            margin-bottom: 30px; /* 위치 조정 */
+            position: relative;
+        }
+        .kakaomap-popup::after {
+            content: '';
+            position: absolute;
+            bottom: -6px;
+            left: 50%;
+            margin-left: -6px;
+            width: 12px;
+            height: 12px;
+            background: white;
+            transform: rotate(45deg);
+            border-right: 1px solid #e5e7eb;
+            border-bottom: 1px solid #e5e7eb;
+        }
+        .custom-scrollbar::-webkit-scrollbar { width: 5px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #e4e4e7; border-radius: 10px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #d4d4d8; }
+    </style>
+</head>
+<body class="bg-[#fcfbf9] text-gray-800 min-h-screen flex flex-col antialiased">
+
+    <!-- Global Error Suppression (with Kakao Alert Interceptor) -->
+    <script>
+        window.addEventListener('error', function(e) {
+            e.stopImmediatePropagation(); e.preventDefault();
+        }, true);
+        window.addEventListener('unhandledrejection', function(e) {
+            e.stopImmediatePropagation(); e.preventDefault();
+        }, true);
+        window.onerror = function() { return true; };
+
+        const originalAlert = window.alert;
+        window.alert = function(msg) {
+            if (msg && (msg.includes('kakao') || msg.includes('API') || msg.includes('인증') || msg.includes('도메인') || msg.includes('appkey'))) {
+                const toastContainer = document.getElementById('toast-container');
+                if (toastContainer) {
+                    const toast = document.createElement('div');
+                    toast.className = `transform translate-y-4 transition-all duration-300 bg-rose-600 text-white px-4 py-3 rounded-2xl shadow-xl flex items-start gap-3 text-sm font-bold pointer-events-auto z-[9999]`;
+                    toast.innerHTML = `<svg class="w-5 h-5 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
+                                       <span class="flex-1">카카오 서버 응답: <br><span class="text-xs font-normal">${msg}</span></span>`;
+                    toastContainer.appendChild(toast);
+                    setTimeout(() => toast.classList.remove('translate-y-4'), 10);
+                    setTimeout(() => { toast.classList.add('opacity-0', 'translate-y-2'); setTimeout(() => toast.remove(), 300); }, 6000);
+                }
+                const loader = document.getElementById('map-loader');
+                if(loader) { loader.classList.add('hidden'); loader.classList.remove('flex'); }
+            } else {
+                originalAlert(msg);
+            }
+        };
+    </script>
+
+    <!-- Header Navigation -->
+    <header class="bg-white border-b border-stone-200/80 px-6 py-4 sticky top-0 z-[1000] shadow-sm">
+        <div class="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-2xl bg-gradient-to-tr from-yellow-400 to-yellow-500 flex items-center justify-center text-stone-900 shadow-md shadow-yellow-100">
+                    <i data-lucide="map" class="w-5 h-5"></i>
+                </div>
+                <div>
+                    <div class="flex items-center gap-2">
+                        <span class="text-xs font-semibold px-2 py-0.5 rounded-full bg-yellow-50 text-yellow-800 border border-yellow-200/50">카카오맵 통합 모드</span>
+                        <span class="text-xs font-medium text-stone-400">방문 시뮬레이션 지원 v4.3 (개별 미팅시간 최적화 적용)</span>
+                    </div>
+                    <h1 class="text-lg font-bold text-stone-800 tracking-tight">온길 <span class="text-emerald-600 font-extrabold">OnGil</span></h1>
+                </div>
+            </div>
+            
+            <div class="flex items-center gap-4">
+                <div class="flex items-center gap-3 bg-stone-50 border border-stone-200/60 rounded-xl px-4 py-2">
+                    <div class="w-8 h-8 rounded-full bg-emerald-100 flex items-center justify-center text-emerald-700 font-bold text-sm">운</div>
+                    <div class="text-left hidden md:block">
+                        <p class="text-xs text-stone-400 leading-none">방문요양센터</p>
+                        <p class="text-sm font-semibold text-stone-700 mt-1">운영 관리자</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content Grid -->
+    <main class="flex-1 max-w-7xl w-full mx-auto p-4 md:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+        
+        <!-- Left Sidebar: Operations & Input (5 cols) -->
+        <section class="lg:col-span-5 flex flex-col gap-6">
+            
+            <!-- [NEW] 출발지(센터) 설정 -->
+            <div class="bg-white rounded-3xl border border-stone-200/70 p-5 shadow-sm">
+                <div class="flex items-center justify-between mb-3">
+                    <div class="flex items-center gap-2">
+                        <i data-lucide="building" class="w-5 h-5 text-emerald-600"></i>
+                        <h2 class="font-bold text-stone-800 text-base">출발지(센터) 설정</h2>
+                    </div>
+                </div>
+                <div class="flex flex-col gap-2">
+                    <p class="text-[11px] text-stone-400 leading-snug">
+                        경로 탐색의 시작점이 될 출발지(센터) 위치를 변경할 수 있습니다.
+                    </p>
+                    <div class="flex gap-2">
+                        <input type="text" id="center-address-input" placeholder="센터의 도로명 또는 지번 주소 입력" class="flex-1 text-xs border border-stone-200 rounded-lg p-2.5 focus:ring-1 focus:ring-emerald-400 focus:outline-none bg-white font-medium text-stone-700 shadow-sm transition-shadow">
+                        <button onclick="updateCenterLocation()" class="bg-stone-800 hover:bg-stone-900 text-white text-[11px] font-bold px-3 py-2 rounded-lg transition-colors shadow-sm shrink-0 flex items-center gap-1">
+                            <i data-lucide="map-pin" class="w-3.5 h-3.5"></i> 위치 변경
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Step 1 & Quick CSV Loader -->
+            <div class="bg-white rounded-3xl border border-stone-200/70 p-5 shadow-sm">
+                <div class="flex items-center justify-between mb-4">
+                    <div class="flex items-center gap-2">
+                        <span class="w-6 h-6 rounded-full bg-emerald-100 text-emerald-700 font-bold text-xs flex items-center justify-center">1</span>
+                        <h2 class="font-bold text-stone-800 text-base">명단 업로드 및 수동 등록</h2>
+                    </div>
+                </div>
+
+                <!-- CSV Upload Drag-and-drop zone -->
+                <div id="drop-zone" class="border-2 border-dashed border-stone-200 hover:border-emerald-400 rounded-2xl p-4 text-center cursor-pointer transition-colors bg-stone-50/50 hover:bg-emerald-50/10 group">
+                    <input type="file" id="csv-file-input" class="hidden" accept=".csv, .txt" />
+                    <div class="flex flex-col items-center gap-1.5">
+                        <div class="w-10 h-10 rounded-full bg-stone-100 group-hover:bg-emerald-100 flex items-center justify-center transition-colors">
+                            <i data-lucide="upload-cloud" class="w-5 h-5 text-stone-400 group-hover:text-emerald-600"></i>
+                        </div>
+                        <p class="text-sm font-semibold text-stone-700">여기에 주소록 CSV 파일을 놓으세요</p>
+                        <p class="text-[11px] text-stone-400 leading-snug">
+                            <b>특정 복지사가 선택된 상태에서 파일을 올리면</b><br>해당 복지사의 어르신 명단으로 자동 귀속됩니다.
+                        </p>
+                    </div>
+                </div>
+
+                <!-- CSV File Status & Encoding Switcher -->
+                <div id="file-status" class="mt-3 hidden flex-col gap-2.5 bg-emerald-50/50 border border-emerald-100 p-3.5 rounded-2xl text-xs text-emerald-800">
+                    <div class="flex items-center justify-between w-full">
+                        <div class="flex items-center gap-2">
+                            <i data-lucide="file-check" class="w-4 h-4 text-emerald-600 shrink-0"></i>
+                            <span class="font-semibold truncate max-w-[180px] text-stone-700" id="loaded-file-name">파일명.csv</span>
+                        </div>
+                        <span class="bg-emerald-100 px-2 py-0.5 rounded text-[10px] font-bold text-emerald-700 shrink-0">로드 완료</span>
+                    </div>
+                    <div class="flex items-center justify-between border-t border-emerald-200/30 pt-2.5 mt-0.5">
+                        <div class="flex items-center gap-1 text-[11px] text-emerald-800">
+                            <i data-lucide="help-circle" class="w-3.5 h-3.5 text-emerald-600"></i>
+                            <span>글자/이름이 깨진다면? 변경해보세요.</span>
+                        </div>
+                        <div class="flex gap-1 bg-white p-0.5 rounded-lg border border-emerald-200/50">
+                            <button type="button" id="btn-enc-utf8" onclick="forceEncoding('utf-8')" class="px-2 py-1 rounded-md text-[10px] font-bold bg-emerald-600 text-white shadow-sm transition-all">UTF-8</button>
+                            <button type="button" id="btn-enc-euckr" onclick="forceEncoding('euc-kr')" class="px-2 py-1 rounded-md text-[10px] font-bold bg-transparent text-stone-500 hover:text-stone-800 transition-all">EUC-KR</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- COMPONENT 1: Collapsible Social Worker Management Form -->
+                <div class="mt-4 border-t border-stone-100 pt-3">
+                    <button onclick="toggleSection('manual-worker-form')" class="w-full text-left text-xs font-bold text-stone-600 hover:text-emerald-700 flex items-center justify-between py-1.5 focus:outline-none">
+                        <span class="flex items-center gap-2">
+                            <i data-lucide="contact" class="w-4 h-4 text-emerald-600"></i> 담당 사회복지사 수동 등록/확인
+                        </span>
+                        <i data-lucide="chevron-down" id="manual-worker-arrow" class="w-4 h-4 transition-transform duration-200"></i>
+                    </button>
+                    
+                    <div id="manual-worker-form" class="hidden mt-3 space-y-3 bg-stone-50/70 p-3.5 rounded-2xl border border-stone-200/50">
+                        <div class="grid grid-cols-2 gap-2">
+                            <input type="text" id="new-worker-name" placeholder="복지사 이름" class="w-full text-xs border border-stone-200 rounded-lg p-2.5 focus:ring-1 focus:ring-emerald-400 focus:outline-none bg-white font-semibold" />
+                            <input type="text" id="new-worker-phone" placeholder="휴대폰 (예:01012345678)" class="w-full text-xs border border-stone-200 rounded-lg p-2.5 focus:ring-1 focus:ring-emerald-400 focus:outline-none bg-white font-semibold" />
+                        </div>
+                        <button type="button" onclick="addNewWorker()" class="w-full bg-stone-800 hover:bg-stone-900 text-white text-xs font-bold px-4 py-2.5 rounded-lg transition-colors shadow-sm">
+                            복지사 개별 추가
+                        </button>
+                        
+                        <!-- Worker List Container -->
+                        <div class="pt-2 border-t border-stone-200/50">
+                            <p class="text-[10px] font-bold text-stone-400 mb-2">등록된 복지사 명단</p>
+                            <div id="worker-badges-list" class="flex flex-wrap gap-1.5">
+                                <!-- Filled by JS -->
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- COMPONENT 2: Collapsible Individual Elder Registration Form -->
+                <div class="mt-2 border-t border-stone-100 pt-3">
+                    <button onclick="toggleSection('manual-add-form')" class="w-full text-left text-xs font-bold text-stone-600 hover:text-emerald-700 flex items-center justify-between py-1.5 focus:outline-none">
+                        <span class="flex items-center gap-2">
+                            <i data-lucide="plus-circle" class="w-4 h-4 text-emerald-600"></i> 어르신 개별 수동 등록하기
+                        </span>
+                        <i data-lucide="chevron-down" id="manual-add-arrow" class="w-4 h-4 transition-transform duration-200"></i>
+                    </button>
+                    
+                    <div id="manual-add-form" class="hidden mt-3 space-y-3 bg-stone-50/70 p-3.5 rounded-2xl border border-stone-200/50">
+                        <div class="grid grid-cols-2 gap-2">
+                            <div>
+                                <label class="block text-[10px] font-bold text-stone-500 mb-1">어르신 성함 *</label>
+                                <input type="text" id="manual-name" placeholder="예: 박정수" class="w-full text-xs border border-stone-200 rounded-lg p-2 focus:ring-1 focus:ring-emerald-400 focus:outline-none bg-white font-medium" />
+                            </div>
+                            <div>
+                                <label class="block text-[10px] font-bold text-stone-500 mb-1">담당 복지사 *</label>
+                                <select id="manual-worker-select" class="w-full text-xs border border-stone-200 rounded-lg p-2 focus:ring-1 focus:ring-emerald-400 focus:outline-none bg-white font-semibold text-stone-600">
+                                    <option value="">복지사를 먼저 등록해주세요</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-bold text-stone-500 mb-1">실제 거주 상세 주소 *</label>
+                            <input type="text" id="manual-address" placeholder="예: 대구 북구 산격동 1370-1" class="w-full text-xs border border-stone-200 rounded-lg p-2 focus:ring-1 focus:ring-emerald-400 focus:outline-none bg-white font-medium" />
+                        </div>
+                        <div class="grid grid-cols-3 gap-2">
+                            <div>
+                                <label class="block text-[10px] font-bold text-stone-500 mb-1">방문가능 시간대</label>
+                                <div class="flex items-center gap-1">
+                                    <input type="time" id="manual-time-start" class="w-full text-xs border border-stone-200 rounded-lg p-2 focus:ring-1 focus:ring-emerald-400 focus:outline-none bg-white font-semibold text-stone-600" title="시작 시간">
+                                    <span class="text-xs text-stone-400">~</span>
+                                    <input type="time" id="manual-time-end" class="w-full text-xs border border-stone-200 rounded-lg p-2 focus:ring-1 focus:ring-emerald-400 focus:outline-none bg-white font-semibold text-stone-600" title="종료 시간">
+                                </div>
+                            </div>
+                            <div>
+                                <label class="block text-[10px] font-bold text-stone-500 mb-1">미팅 소요</label>
+                                <select id="manual-duration" class="w-full text-xs border border-stone-200 rounded-lg p-2 focus:ring-1 focus:ring-emerald-400 focus:outline-none bg-white font-semibold text-stone-600">
+                                    <option value="5">5분</option>
+                                    <option value="10">10분</option>
+                                    <option value="15">15분</option>
+                                    <option value="20" selected>20분</option>
+                                    <option value="25">25분</option>
+                                    <option value="30">30분</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-[10px] font-bold text-stone-500 mb-1">비고(참고)</label>
+                                <input type="text" id="manual-note" placeholder="거동 불편" class="w-full text-xs border border-stone-200 rounded-lg p-2 focus:ring-1 focus:ring-emerald-400 focus:outline-none bg-white font-medium" />
+                            </div>
+                        </div>
+                        <button type="button" onclick="registerManualElder()" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold py-2 px-3 rounded-lg transition-colors flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98]">
+                            <i data-lucide="user-plus" class="w-4 h-4"></i> 지도에 관리 대상자 추가하기
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Step 2: Target Selection List & Smart Proximity Clustering -->
+            <div class="bg-white rounded-3xl border border-stone-200/70 p-5 shadow-sm flex-1 flex flex-col min-h-[460px]">
+                <div class="flex items-center justify-between mb-3 shrink-0">
+                    <div class="flex items-center gap-2">
+                        <span class="w-6 h-6 rounded-full bg-emerald-100 text-emerald-700 font-bold text-xs flex items-center justify-center">2</span>
+                        <h2 class="font-bold text-stone-800 text-base">그룹 관리 및 최적 동선 선택</h2>
+                    </div>
+                    <!-- 누적 선택을 강조하는 텍스트로 변경 -->
+                    <span class="text-xs text-stone-500 font-bold bg-stone-100 px-2 py-1 rounded-md" id="selection-counter">0명 누적 선택됨</span>
+                </div>
+
+                <!-- DYNAMIC WORKER FILTERING INTERFACE -->
+                <div class="mb-3 shrink-0 bg-stone-50 border border-stone-200/40 p-3 rounded-2xl">
+                    <label class="block text-xs font-bold text-stone-500 mb-1.5 flex items-center gap-1">
+                        <i data-lucide="filter" class="w-3.5 h-3.5 text-emerald-600"></i>
+                        <span>배정 복지사별 맞춤 화면 필터</span>
+                    </label>
+                    <select id="worker-view-filter" onchange="changeWorkerFilter(this.value)" class="w-full text-xs border border-stone-200 rounded-lg p-2 focus:ring-1 focus:ring-emerald-400 focus:outline-none bg-white font-bold text-stone-700">
+                        <option value="all">전체 복지사 대상자 보기</option>
+                    </select>
+                </div>
+
+                <!-- SEARCH BAR & BULK RESET CONTROLS -->
+                <div class="flex flex-col sm:flex-row gap-2 mb-3 shrink-0">
+                    <div class="relative flex-1">
+                        <i data-lucide="search" class="w-4 h-4 absolute left-3 top-1/2 transform -translate-y-1/2 text-stone-400"></i>
+                        <input type="text" id="elder-search-input" onkeyup="searchElders(this.value)" placeholder="어르신 이름 검색..." class="w-full pl-9 pr-3 py-2 text-xs border border-stone-200 rounded-lg focus:ring-1 focus:ring-emerald-400 focus:outline-none bg-white font-medium text-stone-700 shadow-sm transition-shadow">
+                    </div>
+                    <button onclick="resetAllVisitedStatus()" class="text-[11px] font-bold py-2 px-3 bg-white hover:bg-stone-50 text-stone-600 rounded-lg transition-colors border border-stone-200 flex items-center justify-center gap-1.5 shrink-0 shadow-sm">
+                        <i data-lucide="rotate-ccw" class="w-3.5 h-3.5 text-emerald-600"></i> 방문완료 일괄 초기화
+                    </button>
+                </div>
+
+                <!-- SELECTION & AUTO-GROUPING CONTROLS -->
+                <div class="flex flex-col gap-2 mb-3 shrink-0">
+                    <div class="flex gap-2">
+                        <button onclick="toggleSelectAll(true)" class="flex-1 text-[11px] font-semibold py-1.5 px-2 bg-stone-100 hover:bg-stone-200 text-stone-600 rounded-lg transition-colors border border-stone-200" title="현재 검색된(보이는) 목록만 선택합니다">화면 목록 선택</button>
+                        <button onclick="toggleSelectAll(false)" class="flex-1 text-[11px] font-semibold py-1.5 px-2 bg-stone-100 hover:bg-stone-200 text-stone-600 rounded-lg transition-colors border border-stone-200" title="현재 검색된(보이는) 목록만 선택 해제합니다">화면 목록 해제</button>
+                        <button onclick="clearAllSelections()" class="flex-1 text-[11px] font-bold py-1.5 px-2 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-lg transition-colors border border-rose-200" title="검색에 가려진 대상을 포함하여 모든 선택을 완전히 초기화합니다">누적 전체해제</button>
+                    </div>
+                    <div class="flex gap-2">
+                        <button onclick="autoGroupElders('selected')" class="flex-1 text-[11px] font-bold py-1.5 px-2 bg-purple-50 hover:bg-purple-100 text-purple-700 rounded-lg transition-colors border border-purple-200/50 flex items-center justify-center gap-1">
+                            <i data-lucide="check-square" class="w-3.5 h-3.5"></i> 누적 선택 묶기
+                        </button>
+                        <button onclick="autoGroupElders('all')" class="flex-1 text-[11px] font-bold py-1.5 px-2 bg-purple-100 hover:bg-purple-200 text-purple-800 rounded-lg transition-colors border border-purple-300 flex items-center justify-center gap-1">
+                            <i data-lucide="network" class="w-3.5 h-3.5"></i> 전체 목록 묶기
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Scrollable List of Elders -->
+                <div class="flex-1 overflow-y-auto max-h-[300px] pr-1 space-y-2.5 custom-scrollbar relative" id="elder-list">
+                    <!-- Clean state placeholder -->
+                    <div class="text-center py-10 text-stone-400 text-xs">
+                        <i data-lucide="users" class="w-10 h-10 mx-auto mb-3 text-stone-300"></i>
+                        조회할 대상자 데이터가 없습니다.<br>CSV를 올리거나 수동으로 등록하세요.
+                    </div>
+                </div>
+                
+                <!-- Test loader trigger -->
+                <div class="mt-3 pt-3 border-t border-stone-100 text-center shrink-0">
+                    <button onclick="loadSampleData()" class="text-[10px] font-bold py-1 px-3 bg-amber-50 hover:bg-amber-100 text-amber-600 rounded-full transition-colors border border-amber-200/50 inline-flex items-center gap-1">
+                        <i data-lucide="flask-conical" class="w-3 h-3"></i> 가상 테스트 명단 채우기
+                    </button>
+                </div>
+            </div>
+
+            <!-- Optimization Controller Button Container -->
+            <div class="bg-stone-900 rounded-3xl p-5 shadow-lg text-white shrink-0">
+                <div class="flex items-start justify-between mb-4">
+                    <div>
+                        <h3 class="font-bold text-base text-emerald-400">원클릭 최적 경로 생성</h3>
+                        <p class="text-[11px] text-stone-400 mt-1">지정된 약속시간(분 단위)과 체류(미팅)시간, 실제 이동 거리를 모두 연산하여 지연을 최소화한 최단 동선을 수립합니다.</p>
+                    </div>
+                </div>
+
+                <div class="flex flex-col gap-3">
+                    <label class="flex items-center justify-between bg-white/5 p-3 rounded-xl cursor-pointer hover:bg-white/10 transition-colors border border-white/10">
+                        <div class="flex items-center gap-2">
+                            <i data-lucide="refresh-cw" class="w-4 h-4 text-emerald-400"></i>
+                            <span class="text-xs font-semibold">마지막 방문지 방문 후 센터로 복귀</span>
+                        </div>
+                        <input type="checkbox" id="return-to-center" class="w-4 h-4 rounded border-stone-600 text-emerald-500 focus:ring-emerald-400 bg-stone-800" checked />
+                    </label>
+
+                    <button onclick="optimizeRoute()" class="w-full bg-emerald-500 hover:bg-emerald-600 text-white font-bold py-3.5 px-4 rounded-xl shadow-md transition-all flex items-center justify-center gap-2 text-base active:scale-[0.98]">
+                        <span>도로망 & 미팅시간 반영 최적 동선 만들기 ✨</span>
+                    </button>
+                </div>
+            </div>
+
+        </section>
+
+        <!-- Right Side: Live Interactive Map (7 cols) -->
+        <section class="lg:col-span-7 flex flex-col gap-6 min-h-[500px] lg:min-h-0">
+            
+            <!-- Map Card -->
+            <div class="bg-white rounded-3xl border border-stone-200/70 overflow-hidden flex-1 flex flex-col shadow-sm min-h-[400px] relative">
+                <!-- Map Top Panel -->
+                <div class="bg-stone-50 border-b border-stone-200/60 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 shrink-0 z-20">
+                    <div class="flex items-center gap-2">
+                        <span class="w-2.5 h-2.5 rounded-full bg-yellow-400 animate-pulse"></span>
+                        <span class="text-sm font-bold text-stone-700">카카오 모니터링 지도</span>
+                        <span class="text-xs px-2 py-0.5 rounded-md bg-stone-200/60 font-medium text-stone-600">도로망 안내 모드</span>
+                    </div>
+                    <div class="flex items-center gap-4 text-[11px] font-semibold">
+                        <div class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-[#10b981] inline-block border-2 border-white shadow-sm"></span> 출발지</div>
+                        <div class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-[#3b82f6] inline-block border-2 border-white shadow-sm"></span> 미방문/구역</div>
+                        <div class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-[#ef4444] inline-block border-2 border-white shadow-sm"></span> 최적경로 (도로망)</div>
+                    </div>
+                </div>
+
+                <!-- Kakao Map Container -->
+                <div class="flex-1 relative bg-[#e5e3df]">
+                    <div id="map" class="w-full h-full z-10 absolute inset-0"></div>
+                    
+                    <!-- KAKAO API KEY AUTH OVERLAY (Mandatory for deployment) -->
+                    <div id="kakao-auth-overlay" class="absolute inset-0 z-[100] bg-stone-100/95 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center">
+                        <div class="w-16 h-16 bg-yellow-400 rounded-2xl flex items-center justify-center mb-4 shadow-lg shadow-yellow-400/30">
+                            <i data-lucide="map" class="w-8 h-8 text-stone-900"></i>
+                        </div>
+                        <h2 class="text-xl font-bold text-stone-800 mb-2">카카오맵 JavaScript 키 등록</h2>
+                        
+                        <div class="text-[11px] text-stone-500 max-w-sm mb-5 space-y-2 text-left bg-white p-3.5 rounded-xl border border-stone-200/60 shadow-sm leading-relaxed">
+                            <p>지도를 활성화하려면 <b>Kakao Developers</b>에서 발급받은 키가 필요합니다.</p>
+                            <p class="text-rose-600 font-semibold mt-1">※ 필수 확인 사항 2가지</p>
+                            <ol class="list-decimal pl-4 space-y-1">
+                                <li>REST API 키가 아닌 <b>'JavaScript 키'</b>를 넣어야 합니다.</li>
+                                <li>내 애플리케이션 > 플랫폼 > <b>웹(Web) 플랫폼</b>에 아래 <span class="bg-stone-200 text-stone-800 px-1 rounded">현재 사이트 주소</span>가 정확히 등록되어 있어야 차단되지 않습니다.</li>
+                            </ol>
+                            <div class="mt-2 text-center">
+                                <span class="text-[10px] text-stone-400">현재 등록해야 할 플랫폼 도메인 주소:</span>
+                                <div id="current-domain-display" class="font-mono bg-stone-100 p-2 rounded-lg text-blue-700 font-bold border border-stone-200 mt-1 break-all cursor-pointer hover:bg-stone-200 transition-colors" title="클릭하여 복사" onclick="copyDomain()">
+                                    <!-- Populated by JS -->
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <div class="w-full max-w-sm space-y-3">
+                            <input type="text" id="kakao-js-key-input" placeholder="JavaScript 키 입력 (예: 42ad8a...)" class="w-full border border-stone-300 rounded-xl p-3 text-center font-mono text-sm focus:ring-2 focus:ring-yellow-400 focus:outline-none shadow-sm">
+                            <button onclick="initializeKakaoSDK()" class="w-full bg-stone-800 hover:bg-stone-900 text-white font-bold py-3 rounded-xl transition-all active:scale-95 shadow-md flex items-center justify-center gap-2">
+                                <span>지도 API 연동 활성화</span>
+                                <i data-lucide="arrow-right" class="w-4 h-4"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Loader Overlay -->
+                    <div id="map-loader" class="hidden absolute inset-0 bg-white/90 z-[90] flex flex-col items-center justify-center gap-3 transition-all duration-300">
+                        <div class="w-10 h-10 rounded-full border-4 border-stone-200 border-t-emerald-600 animate-spin"></div>
+                        <p id="map-loader-text" class="text-xs font-extrabold text-stone-700 animate-pulse">처리 중...</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Route Result & Phone Transfer Panel -->
+            <div id="result-panel" class="bg-white rounded-3xl border border-stone-200/70 p-5 shadow-sm hidden flex-col gap-6 shrink-0 transition-all duration-500">
+                
+                <div class="flex flex-col md:flex-row gap-6 w-full">
+                    <!-- Summary Stats & Timeline -->
+                    <div class="flex-1 flex flex-col justify-between gap-4">
+                        <div>
+                            <div class="flex items-center justify-between mb-2">
+                                <span class="bg-emerald-100 text-emerald-800 font-bold px-2.5 py-1 rounded-lg text-xs flex items-center gap-1">
+                                    <i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i> 시간약속 및 소요시간 반영 최적 동선 완료
+                                </span>
+                            </div>
+                            <h3 class="text-stone-800 font-bold text-lg leading-tight" id="result-title">순회 동선</h3>
+                            
+                            <div class="mt-4 border-l-2 border-emerald-200 pl-4 space-y-3 my-2 text-xs" id="timeline-flow">
+                                <!-- Dynamic timeline values -->
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- MOBILE SHARING (Kakao & SMS) -->
+                    <div class="md:w-60 border-t md:border-t-0 md:border-l border-stone-200/60 pt-4 md:pt-0 md:pl-6 flex flex-col gap-4">
+                        <p class="text-xs font-bold text-stone-600 text-center flex items-center justify-center gap-1">
+                            <i data-lucide="smartphone" class="w-3.5 h-3.5 text-emerald-600"></i> 복지사 모바일 즉시 전송
+                        </p>
+                        
+                        <div class="bg-stone-50 p-3 rounded-xl border border-stone-200/50">
+                            <p class="text-[10px] text-stone-400 font-bold mb-1">수신 담당자</p>
+                            <p class="text-sm font-bold text-stone-800" id="share-target-name">김민지 복지사</p>
+                            <p class="text-[11px] text-stone-500 font-mono mt-0.5" id="share-target-phone">010-0000-0000</p>
+                        </div>
+
+                        <div class="flex flex-col gap-2 w-full mt-auto">
+                            <button onclick="sendToSMS()" class="w-full bg-blue-500 hover:bg-blue-600 text-white font-bold py-2.5 px-3 rounded-xl text-xs transition-all flex items-center justify-center gap-2 shadow-sm active:scale-95">
+                                <i data-lucide="message-square" class="w-4 h-4"></i> 문자(SMS)로 앱 열기
+                            </button>
+                            <button onclick="sendToKakao()" class="w-full bg-[#FEE500] hover:bg-[#FCE000] text-[#191919] font-bold py-2.5 px-3 rounded-xl text-xs transition-all flex items-center justify-center gap-2 shadow-sm active:scale-95">
+                                <i data-lucide="message-circle" class="w-4 h-4"></i> 카카오톡 공유하기
+                            </button>
+                            <button onclick="copyRouteText()" class="w-full bg-stone-100 hover:bg-stone-200 text-stone-600 font-bold py-2 px-3 rounded-xl text-[11px] transition-all flex items-center justify-center gap-1.5 mt-1">
+                                <i data-lucide="copy" class="w-3 h-3"></i> 텍스트만 복사
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+
+        </section>
+
+    </main>
+
+    <!-- Custom Toast Notification Container -->
+    <div id="toast-container" class="fixed bottom-6 right-6 z-[9999] flex flex-col gap-2.5 max-w-sm w-full px-4 sm:px-0 pointer-events-none"></div>
+
+    <!-- App Info Footer -->
+    <footer class="bg-white border-t border-stone-200/80 px-6 py-4 shrink-0 text-center mt-auto">
+        <p class="text-xs text-stone-400">© 2026 OnGil. 카카오맵 API 연동 배포용 버전 (개인정보 보호 설계 적용됨)</p>
+    </footer>
+
+    <!-- Core Script -->
+    <script>
+        // System Config
+        // 기본 시작 중심 좌표는 경북대학교(든든재가복지센터 설정 위치) 기준입니다.
+        let CENTER_COORDS = { lat: 35.8898, lng: 128.6111 }; 
+        
+        // Map State
+        let map = null;
+        let routePolyline = null;
+        let markersArray = [];
+        let geocoder = null;
+
+        // Data State (CLEAN START for Deployment)
+        let eldersData = []; // { ..., group: 'A구역', isVisited: false, meetingDuration: 20, timeStart: 'any', timeEnd: 'any' }
+        let workersData = []; // { name: string, phone: string }
+        let currentWorkerFilter = "all"; 
+        let currentSearchQuery = ""; // Search filter state
+        let optimizedOrder = []; 
+        let lastCalculationTimeline = []; 
+        let nextCustomId = 100;
+        let currentFileBuffer = null; // CSV file memory buffer
+
+        // --- 0. UI Helper for Domain Copy ---
+        function copyDomain() {
+            const domainText = document.getElementById('current-domain-display').innerText;
+            navigator.clipboard.writeText(domainText).then(() => {
+                showToast("현재 접속 도메인이 복사되었습니다. 카카오 디벨로퍼스에 붙여넣기 하세요.", "info");
+            });
+        }
+
+        // --- 1. Kakao Map SDK Dynamic Loader ---
+        function initializeKakaoSDK() {
+            const keyInput = document.getElementById('kakao-js-key-input').value.trim();
+            if (!keyInput) {
+                showToast("JavaScript 키를 입력해 주세요.", "error");
+                return;
+            }
+
+            try {
+                if (!Kakao.isInitialized()) {
+                    Kakao.init(keyInput);
+                }
+            } catch (err) {
+                console.warn("Kakao Share Init Warning:", err);
+            }
+
+            showLoading("카카오 지도 API 인증 및 로딩 중...");
+            const script = document.createElement('script');
+            script.type = 'text/javascript';
+            script.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${keyInput}&libraries=services,clusterer&autoload=false`;
+            
+            script.onload = () => {
+                try {
+                    kakao.maps.load(() => {
+                        hideLoading();
+                        document.getElementById('kakao-auth-overlay').classList.add('hidden');
+                        initKakaoMap();
+                        showToast("카카오맵 API 인증 및 연동이 성공적으로 완료되었습니다!", "success");
+                    });
+                } catch(e) {
+                    hideLoading();
+                    showToast("카카오맵 초기화 중 오류가 발생했습니다.", "error");
+                }
+            };
+            
+            script.onerror = () => {
+                hideLoading();
+                showToast("스크립트 자체 로드 실패. 앱 키 형식이나 인터넷 환경을 확인하세요.", "error");
+            };
+
+            document.head.appendChild(script);
+        }
+
+        // --- 2. Map Initialization ---
+        function initKakaoMap() {
+            const container = document.getElementById('map');
+            const options = {
+                center: new kakao.maps.LatLng(CENTER_COORDS.lat, CENTER_COORDS.lng),
+                level: 5 // zoom level
+            };
+            map = new kakao.maps.Map(container, options);
+            
+            const zoomControl = new kakao.maps.ZoomControl();
+            map.addControl(zoomControl, kakao.maps.ControlPosition.RIGHT);
+            
+            geocoder = new kakao.maps.services.Geocoder();
+
+            drawAllMarkers();
+        }
+
+        // --- 3. UI Helpers ---
+        function showToast(message, type = 'success') {
+            const container = document.getElementById('toast-container');
+            if (!container) return;
+            const toast = document.createElement('div');
+            let bgColor = type === 'error' ? 'bg-rose-600' : type === 'info' ? 'bg-sky-500' : 'bg-emerald-600';
+            let icon = type === 'error' ? 'alert-triangle' : type === 'info' ? 'info' : 'check-circle';
+            
+            toast.className = `transform translate-y-4 opacity-0 transition-all duration-300 ${bgColor} text-white px-4 py-3 rounded-2xl shadow-xl flex items-center gap-3 text-xs sm:text-sm font-bold pointer-events-auto z-[9999]`;
+            toast.innerHTML = `<i data-lucide="${icon}" class="w-5 h-5 shrink-0"></i><span class="flex-1">${message}</span>`;
+            
+            container.appendChild(toast);
+            safeCreateIcons();
+            
+            setTimeout(() => toast.classList.remove('translate-y-4', 'opacity-0'), 10);
+            setTimeout(() => {
+                toast.classList.add('opacity-0', 'translate-y-2');
+                setTimeout(() => toast.remove(), 300);
+            }, 4000);
+        }
+
+        function safeCreateIcons() {
+            if (typeof lucide !== 'undefined' && lucide.createIcons) lucide.createIcons();
+        }
+
+        function toggleSection(sectionId) {
+            const section = document.getElementById(sectionId);
+            const arrowId = sectionId === 'manual-add-form' ? 'manual-add-arrow' : 'manual-worker-arrow';
+            const arrow = document.getElementById(arrowId);
+            if (section) {
+                if (section.classList.contains('hidden')) {
+                    section.classList.remove('hidden');
+                    if (arrow) arrow.style.transform = 'rotate(180deg)';
+                } else {
+                    section.classList.add('hidden');
+                    if (arrow) arrow.style.transform = 'rotate(0deg)';
+                }
+            }
+        }
+
+        function showLoading(text) {
+            const loader = document.getElementById('map-loader');
+            const loaderText = document.getElementById('map-loader-text');
+            if (loader && loaderText) {
+                loaderText.innerText = text;
+                loader.classList.remove('hidden');
+                loader.classList.add('flex');
+            }
+        }
+
+        function hideLoading() {
+            const loader = document.getElementById('map-loader');
+            if (loader) {
+                loader.classList.remove('flex');
+                loader.classList.add('hidden');
+            }
+        }
+
+        // --- 4. Worker Management ---
+        function addNewWorker() {
+            const nameInput = document.getElementById('new-worker-name');
+            const phoneInput = document.getElementById('new-worker-phone');
+            const name = nameInput.value.trim();
+            const phone = phoneInput.value.trim();
+
+            if (!name || !phone) {
+                showToast("복지사 이름과 휴대폰 번호를 모두 입력해주세요.", "error");
+                return;
+            }
+
+            if (workersData.find(w => w.name === name)) {
+                showToast("이미 등록되어 있는 복지사입니다.", "info");
+                return;
+            }
+
+            workersData.push({ name, phone });
+            nameInput.value = ""; 
+            phoneInput.value = "";
+
+            syncWorkerUI();
+            showToast(`사회복지사 [${name}]님이 추가되었습니다.`, 'success');
+        }
+
+        function removeWorker(name) {
+            const assignedCount = eldersData.filter(e => e.worker === name).length;
+            if (assignedCount > 0) {
+                showToast(`현재 ${assignedCount}명의 어르신이 배정되어 있어 삭제할 수 없습니다. 어르신 명단에서 먼저 삭제하거나 담당을 변경하세요.`, "error");
+                return;
+            }
+
+            workersData = workersData.filter(w => w.name !== name);
+            if (currentWorkerFilter === name) currentWorkerFilter = "all";
+
+            syncWorkerUI();
+            showToast(`사회복지사 [${name}]님이 삭제되었습니다.`, 'info');
+        }
+
+        function syncWorkerUI() {
+            const badgesContainer = document.getElementById('worker-badges-list');
+            if (badgesContainer) {
+                badgesContainer.innerHTML = '';
+                workersData.forEach(w => {
+                    const badge = document.createElement('div');
+                    badge.className = "inline-flex items-center gap-1.5 text-[11px] font-bold pl-2.5 pr-1 py-1 bg-white text-stone-700 border border-stone-200 rounded-lg shadow-sm";
+                    badge.innerHTML = `
+                        <span>${w.name} (${w.phone})</span>
+                        <button type="button" class="p-1 hover:bg-rose-100 text-stone-300 hover:text-rose-600 rounded transition-colors" title="삭제">
+                            <i data-lucide="x" class="w-3 h-3"></i>
+                        </button>
+                    `;
+                    // 이벤트 버블링을 막아 뱃지 클릭 오작동 방지
+                    badge.querySelector('button').addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        removeWorker(w.name);
+                    });
+                    badgesContainer.appendChild(badge);
+                });
+            }
+
+            const viewFilter = document.getElementById('worker-view-filter');
+            if (viewFilter) {
+                const prevVal = viewFilter.value;
+                viewFilter.innerHTML = '<option value="all">전체 복지사 대상자 보기</option>';
+                workersData.forEach(w => {
+                    const option = document.createElement('option');
+                    option.value = w.name;
+                    option.innerText = `${w.name} 복지사 지정 명단만 보기`;
+                    viewFilter.appendChild(option);
+                });
+                viewFilter.value = workersData.find(w=>w.name === prevVal) ? prevVal : 'all';
+                currentWorkerFilter = viewFilter.value;
+            }
+
+            const addSelect = document.getElementById('manual-worker-select');
+            if (addSelect) {
+                addSelect.innerHTML = workersData.length > 0 ? '' : '<option value="">복지사를 먼저 등록해주세요</option>';
+                workersData.forEach(w => {
+                    const option = document.createElement('option');
+                    option.value = w.name;
+                    option.innerText = w.name;
+                    addSelect.appendChild(option);
+                });
+                // 현재 필터링 중인 복지사가 있다면, 수동 추가 폼에도 자동 선택되게 함
+                if (currentWorkerFilter !== 'all') {
+                    addSelect.value = currentWorkerFilter;
+                }
+            }
+
+            safeCreateIcons();
+            renderElderList();
+            drawAllMarkers();
+        }
+
+        function changeWorkerFilter(val) {
+            currentWorkerFilter = val;
+            
+            // 수동 추가 폼의 복지사 셀렉트도 현재 필터로 자동 변경
+            const addSelect = document.getElementById('manual-worker-select');
+            if (addSelect && val !== 'all') {
+                addSelect.value = val;
+            }
+
+            resetRoutingState();
+            renderElderList();
+            drawAllMarkers();
+            updateSelectionCount();
+        }
+
+        // --- 핵심 데이터 추출용 필터 분리 (누적 검색 기능 지원용) ---
+        // 1. 기본 대상자 (복지사 필터만 적용된 전체 데이터 - 최적 경로/지도 그리기/누적 통계용)
+        function getBaseElders() {
+            if (currentWorkerFilter === 'all') return eldersData;
+            return eldersData.filter(e => e.worker === currentWorkerFilter);
+        }
+
+        // 2. 화면 노출용 대상자 (복지사 필터 + 이름 검색 필터 적용 - 화면 UI 리스트 렌더링용)
+        function getSearchedElders() {
+            let filtered = getBaseElders();
+            if (currentSearchQuery) {
+                filtered = filtered.filter(e => e.name.toLowerCase().includes(currentSearchQuery));
+            }
+            return filtered;
+        }
+
+        // --- 5. Auto Grouping System (Enhanced: All vs Selected) ---
+        function autoGroupElders(mode = 'all') {
+            const radiusKm = 2.0; // 2km 이내면 같은 구역으로 묶음
+            const groupAlphabet = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z'];
+
+            let targetElders = [];
+            
+            if (mode === 'selected') {
+                // 누적된 선택 항목(검색 필터와 무관하게 모든 active) 대상
+                targetElders = getBaseElders().filter(e => e.active && !e.isVisited);
+                if (targetElders.length < 2) {
+                    showToast("선택 항목만 묶으려면 누적 대상을 2명 이상 체크해주세요.", "error");
+                    return;
+                }
+                // 선택된 항목들만 기존 구역 초기화
+                targetElders.forEach(e => e.group = null);
+            } else {
+                targetElders = getBaseElders().filter(e => !e.isVisited); // 완료된 사람 제외
+                if (targetElders.length < 2) {
+                    showToast("묶을 대상이 2명 이상이어야 합니다.", "error");
+                    return;
+                }
+                // 전체 묶기일 경우 방문 완료가 아닌 대상자 구역 초기화
+                targetElders.forEach(e => e.group = null);
+            }
+
+            // 현재 이미 사용중인 구역 파악 (새로운 구역 이름 부여 시 중복 방지)
+            const usedGroups = new Set(eldersData.map(e => e.group).filter(Boolean));
+            let alphabetIndex = 0;
+
+            let groupedCount = 0;
+            let newGroupsCreated = 0;
+
+            // 반경 기반 클러스터링 로직
+            targetElders.forEach(elder => {
+                if (elder.group) return; // 이미 이번 루프에서 묶였으면 패스
+
+                let cluster = [elder];
+                targetElders.forEach(other => {
+                    if (elder.id !== other.id && !other.group) {
+                        const dist = getDistance(elder.lat, elder.lng, other.lat, other.lng);
+                        if (dist <= radiusKm) {
+                            cluster.push(other);
+                        }
+                    }
+                });
+
+                if (cluster.length >= 2) { // 2명 이상 모이면 구역 형성
+                    // 비어있는 구역명(알파벳) 찾기
+                    let nextGroupName = '';
+                    while (alphabetIndex < groupAlphabet.length) {
+                        nextGroupName = groupAlphabet[alphabetIndex] + '구역';
+                        if (!usedGroups.has(nextGroupName)) {
+                            usedGroups.add(nextGroupName);
+                            break;
+                        }
+                        alphabetIndex++;
+                    }
+                    if(!nextGroupName) nextGroupName = '추가구역'; // 알파벳 초과시 폴백
+
+                    cluster.forEach(c => { c.group = nextGroupName; groupedCount++; });
+                    newGroupsCreated++;
+                }
+            });
+
+            renderElderList();
+            drawAllMarkers();
+            
+            if(groupedCount > 0) {
+                const targetText = mode === 'selected' ? '선택된' : '전체 활성';
+                showToast(`${targetText} ${groupedCount}명의 어르신이 ${newGroupsCreated}개의 구역으로 묶였습니다.`, "success");
+            } else {
+                showToast(`반경 ${radiusKm}km 이내에 인접한 대상자가 없어 묶이지 않았습니다.`, "info");
+            }
+        }
+
+        // --- 6. Elder Management & Geocoding ---
+        function searchElders(query) {
+            currentSearchQuery = query.trim().toLowerCase();
+            renderElderList();
+            // 화면 깜빡임과 맵 리렌더링 부하를 줄이기 위해 텍스트 검색 시에는 마커를 새로 그리지 않습니다.
+            // 지도상에는 현재 복지사의 전체 대상(getBaseElders)이 항상 표시되도록 유지하여 누적 파악이 용이하게 합니다.
+        }
+
+        function deleteElder(id) {
+            const target = eldersData.find(e => e.id === id);
+            if(!target) return;
+            
+            eldersData = eldersData.filter(e => e.id !== id);
+            resetRoutingState();
+            renderElderList();
+            drawAllMarkers();
+            updateSelectionCount();
+            
+            showToast(`[${target.name}] 명단이 삭제되었습니다.`, 'info');
+        }
+
+        // 방문 완료 토글 기능 (비활성화 및 활성화)
+        function toggleVisited(id) {
+            const elder = eldersData.find(e => e.id === id);
+            if (elder) {
+                elder.isVisited = !elder.isVisited;
+                if (elder.isVisited) {
+                    elder.active = false; // 방문 완료 시 동선 최적화에서 자동 제외
+                } else {
+                    elder.active = true; // 취소(초기화) 시 다시 활성화
+                }
+            }
+            resetRoutingState();
+            renderElderList();
+            drawAllMarkers();
+            updateSelectionCount();
+            
+            if (elder.isVisited) {
+                showToast(`[${elder.name}] 방문을 완료하여 비활성화했습니다.`, 'info');
+            } else {
+                showToast(`[${elder.name}] 방문 완료 상태를 초기화했습니다.`, 'success');
+            }
+        }
+
+        // 방문완료 상태 일괄 해제
+        function resetAllVisitedStatus() {
+            let hasChanged = false;
+            eldersData.forEach(e => {
+                if (e.isVisited) {
+                    e.isVisited = false;
+                    e.active = true;
+                    hasChanged = true;
+                }
+            });
+
+            if (hasChanged) {
+                resetRoutingState();
+                renderElderList();
+                drawAllMarkers();
+                updateSelectionCount();
+                showToast("모든 방문 완료 상태가 초기화되어 활성화되었습니다.", "success");
+            } else {
+                showToast("현재 초기화할 방문 완료 명단이 없습니다.", "info");
+            }
+        }
+
+        // [핵심 변경] 3단계 지능형 주소 변환(Geocoding) 시스템
+        function geocodeKakaoPromise(address) {
+            return new Promise((resolve, reject) => {
+                if(!geocoder) { reject("Kakao Map not initialized"); return; }
+                
+                // 1단계: 기본적인 정제 (괄호 제거 등)
+                let step1 = address.replace(/\([^)]*\)/g, ' ').replace(/[,.]/g, ' ').trim();
+                
+                // 시/도 이름 정규화 (대구시 -> 대구광역시 등 카카오맵 인식률 향상)
+                step1 = step1.replace(/^대구시\s/, '대구광역시 ')
+                             .replace(/^서울시\s/, '서울특별시 ')
+                             .replace(/^인천시\s/, '인천광역시 ')
+                             .replace(/^부산시\s/, '부산광역시 ')
+                             .replace(/^대전시\s/, '대전광역시 ')
+                             .replace(/^광주시\s/, '광주광역시 ')
+                             .replace(/^울산시\s/, '울산광역시 ');
+
+                geocoder.addressSearch(step1, function(res1, stat1) {
+                    if (stat1 === kakao.maps.services.Status.OK) {
+                        return resolve({ lat: parseFloat(res1[0].y), lng: parseFloat(res1[0].x) });
+                    }
+
+                    // 2단계: 아파트 동/호수, 건물명, 층수 등 상세 정보 강력 제거 (도로명이나 지번 본연의 주소만 남기기)
+                    let step2 = step1
+                        .replace(/[가-힣A-Za-z0-9]+아파트|[가-힣A-Za-z0-9]+빌라|[가-힣A-Za-z0-9]+맨션|[가-힣A-Za-z0-9]+타운/g, '')
+                        .replace(/\d+동\s*\d+호/g, '')
+                        .replace(/[가-힣A-Z]\s*동\s*\d+호/g, '')
+                        .replace(/\d+호/g, '')
+                        .replace(/지하/g, '')
+                        .replace(/\d+층/g, '')
+                        .replace(/\s+/g, ' ').trim();
+
+                    geocoder.addressSearch(step2, function(res2, stat2) {
+                        if (stat2 === kakao.maps.services.Status.OK) {
+                            return resolve({ lat: parseFloat(res2[0].y), lng: parseFloat(res2[0].x) });
+                        }
+
+                        // 3단계: 구/군 이름이 틀렸을 경우를 대비 (예: 실제는 서구/중구인데 '대구시 북구 큰장로'로 입력한 경우)
+                        // '시/도' 다음의 '구/군/시' 토큰을 강제로 날리고 '대구광역시 큰장로' 로 광역 검색 시도
+                        let step3 = step2.replace(/([가-힣]+광역시|[가-힣]+도|[가-힣]+특별자치도|[가-힣]+특별시)\s+([가-힣]+구|[가-힣]+군|[가-힣]+시)\s+(.*)/, '$1 $3');
+
+                        if (step3 !== step2) {
+                            geocoder.addressSearch(step3, function(res3, stat3) {
+                                if (stat3 === kakao.maps.services.Status.OK) {
+                                    return resolve({ lat: parseFloat(res3[0].y), lng: parseFloat(res3[0].x) });
+                                }
+                                fallbackResolve();
+                            });
+                        } else {
+                            fallbackResolve();
+                        }
+                    });
+                });
+
+                function fallbackResolve() {
+                    const jitter = (Math.random() - 0.5) * 0.01;
+                    resolve({ lat: CENTER_COORDS.lat + jitter, lng: CENTER_COORDS.lng + jitter, fallback: true });
+                }
+            });
+        }
+
+        // [NEW] 센터 주소 직접 변경 함수
+        async function updateCenterLocation() {
+            if(!map) { showToast("카카오맵 API 키를 먼저 활성화해주세요.", "error"); return; }
+            
+            const addrInput = document.getElementById('center-address-input').value.trim();
+            if(!addrInput) { showToast("변경할 출발지(센터) 주소를 입력해주세요.", "error"); return; }
+
+            showLoading("새로운 센터 주소 위치 탐색 중...");
+            const loc = await geocodeKakaoPromise(addrInput);
+            hideLoading();
+
+            if (loc.fallback) {
+                showToast("정확한 주소를 찾지 못했습니다. 주소를 다시 확인해주세요.", "error");
+                return;
+            }
+
+            // 기존 상수였던 센터 좌표를 새로운 주소 좌표로 업데이트
+            CENTER_COORDS = { lat: loc.lat, lng: loc.lng };
+            
+            // 지도 초기화 및 새 마커 그리기
+            resetRoutingState();
+            drawAllMarkers();
+            
+            // 새 센터 위치로 지도 시점 이동
+            map.panTo(new kakao.maps.LatLng(loc.lat, loc.lng));
+            showToast("출발지(센터) 위치가 성공적으로 변경되었습니다!", "success");
+            
+            // 입력창 UI 갱신
+            document.getElementById('center-address-input').value = "";
+            document.getElementById('center-address-input').placeholder = `현재 센터 위치: ${addrInput}`;
+            safeCreateIcons();
+        }
+
+        async function registerManualElder() {
+            if(!map) { showToast("카카오맵 API 키를 먼저 입력해 지도를 활성화해주세요.", "error"); return; }
+
+            const nameInput = document.getElementById('manual-name');
+            const workerSelect = document.getElementById('manual-worker-select');
+            const addrInput = document.getElementById('manual-address');
+            
+            // 변경: 시작시간, 종료시간, 미팅 소요시간
+            const timeStartVal = document.getElementById('manual-time-start').value;
+            const timeEndVal = document.getElementById('manual-time-end').value;
+            const timeStart = timeStartVal ? timeStartVal : "any";
+            const timeEnd = timeEndVal ? timeEndVal : "any";
+            const durVal = parseInt(document.getElementById('manual-duration').value) || 20;
+
+            const name = nameInput.value.trim();
+            const address = addrInput.value.trim();
+            const worker = workerSelect ? workerSelect.value : "";
+
+            if (!name || !address || !worker) {
+                showToast("성함, 주소, 담당복지사를 모두 정확히 기입해주세요.", "error");
+                return;
+            }
+
+            showLoading(`[${name}] 주소 카카오맵 정밀 탐색 중...`);
+            const loc = await geocodeKakaoPromise(address);
+            hideLoading();
+
+            const newElder = {
+                id: nextCustomId++,
+                name: name.endsWith("어르신") ? name : name + " 어르신",
+                address: address,
+                worker: worker,
+                lat: loc.lat,
+                lng: loc.lng,
+                active: true, 
+                timeStart: timeStart,
+                timeEnd: timeEnd,
+                meetingDuration: durVal,
+                isFallback: loc.fallback || false,
+                group: null,
+                isVisited: false
+            };
+
+            eldersData.unshift(newElder); 
+            resetRoutingState();
+            
+            autoGroupElders('all'); 
+            
+            renderElderList();
+            drawAllMarkers();
+            updateSelectionCount();
+
+            map.panTo(new kakao.maps.LatLng(loc.lat, loc.lng));
+
+            nameInput.value = "";
+            addrInput.value = "";
+            document.getElementById('manual-time-start').value = ""; 
+            document.getElementById('manual-time-end').value = "";
+            showToast(loc.fallback ? "정확한 주소를 찾지 못해 센터(기본위치) 주변에 배치했습니다." : `정확한 건물 위치에 마커가 생성되었습니다!`, 'success');
+        }
+
+        // --- 7. UI Renderers (List & Markers) ---
+        // 헬퍼: 시간 텍스트 포맷팅
+        function formatTimeWindow(start, end) {
+            let s = (!start || start === 'any') ? '' : start;
+            let e = (!end || end === 'any') ? '' : end;
+            if (s && e) return `${s} ~ ${e}`;
+            if (s) return `${s} 이후`;
+            if (e) return `${e} 이전`;
+            return '시간무관';
+        }
+
+        function renderElderList() {
+            const listContainer = document.getElementById('elder-list');
+            if (!listContainer) return;
+            listContainer.innerHTML = '';
+
+            // 검색어에 매칭되는 대상만 목록에 표시합니다.
+            const displaySet = getSearchedElders();
+
+            if (displaySet.length === 0) {
+                listContainer.innerHTML = `
+                    <div class="text-center py-10 text-stone-400 text-xs">
+                        <i data-lucide="users" class="w-10 h-10 mx-auto mb-3 text-stone-300"></i>
+                        조회 결과 데이터가 없습니다.<br>검색어 또는 필터를 확인해주세요.
+                    </div>
+                `;
+                safeCreateIcons();
+                return;
+            }
+
+            displaySet.forEach(elder => {
+                const item = document.createElement('div');
+                item.className = `flex flex-col gap-2 p-3.5 rounded-2xl border transition-all duration-200 ${
+                    elder.isVisited ? 'bg-stone-100 border-stone-200/50 opacity-70' :
+                    elder.active ? 'bg-blue-50/30 border-blue-200 shadow-sm' : 'bg-white border-stone-200/60'
+                }`;
+
+                let orderBadge = '';
+                const isOptimized = optimizedOrder.includes(elder.id) && !elder.isVisited;
+                if (isOptimized) {
+                    const orderNum = optimizedOrder.indexOf(elder.id) + 1;
+                    orderBadge = `<span class="flex items-center justify-center w-5 h-5 rounded-full bg-blue-600 text-white font-black text-[11px] shrink-0 shadow-sm">${orderNum}</span>`;
+                }
+
+                // 그룹 및 완료 뱃지 처리
+                let groupBadge = elder.group && !elder.isVisited ? `<span class="bg-purple-100 text-purple-700 border border-purple-200 px-1.5 py-0.5 rounded text-[10px] font-extrabold shadow-sm">${elder.group}</span>` : '';
+                let visitedBadge = elder.isVisited ? `<span class="bg-stone-300 text-stone-600 px-1.5 py-0.5 rounded text-[10px] font-bold shadow-sm ml-1">방문완료</span>` : '';
+                let nameClass = elder.isVisited ? "text-stone-400 line-through" : "text-stone-800";
+
+                // 시간(time input) 렌더링 값 설정
+                let timeStartVal = (elder.timeStart && elder.timeStart !== 'any') ? elder.timeStart : '';
+                let timeEndVal = (elder.timeEnd && elder.timeEnd !== 'any') ? elder.timeEnd : '';
+
+                item.innerHTML = `
+                    <div class="flex items-start gap-3">
+                        <div class="flex items-center h-5 mt-0.5">
+                            <input type="checkbox" ${elder.active ? 'checked' : ''} ${elder.isVisited ? 'disabled' : ''}
+                                onchange="toggleElderActive(${elder.id})"
+                                class="w-4.5 h-4.5 rounded-lg border-stone-300 text-blue-600 focus:ring-blue-500 cursor-pointer disabled:opacity-40" />
+                        </div>
+                        <div class="flex-1 cursor-pointer w-full" onclick="focusOnElder(${elder.lat}, ${elder.lng})">
+                            <div class="flex items-center justify-between gap-1 w-full">
+                                <div class="flex items-center gap-1.5 truncate">
+                                    ${orderBadge}
+                                    <span class="font-bold text-sm truncate ${nameClass}">${elder.name}</span>
+                                    ${groupBadge}
+                                    ${visitedBadge}
+                                </div>
+                                <div class="flex items-center gap-1 shrink-0">
+                                    <button onclick="event.stopPropagation(); toggleVisited(${elder.id});" class="text-[10px] px-2 py-1 rounded font-bold transition-colors ${elder.isVisited ? 'bg-stone-200 text-stone-600 hover:bg-stone-300' : 'bg-emerald-100 text-emerald-700 hover:bg-emerald-200'}" title="${elder.isVisited ? '방문 취소 후 활성화' : '방문 완료 처리'}">
+                                        ${elder.isVisited ? '초기화' : '방문완료'}
+                                    </button>
+                                    <button onclick="event.stopPropagation(); deleteElder(${elder.id});" class="text-stone-300 hover:text-rose-500 transition-colors p-1" title="명단에서 삭제">
+                                        <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="flex items-center gap-1.5 text-[11px] text-stone-400 mt-0.5">
+                                <span class="text-blue-700 font-bold">${elder.worker} 관리대상</span>
+                                <span class="text-stone-300">|</span>
+                                <span class="truncate max-w-[140px]" title="${elder.address}">${elder.address}</span>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div class="flex items-center gap-1 border-t border-dashed border-stone-200/60 pt-2 mt-1">
+                        <!-- 변경: 정확한 시간 구간 선택 인풋 -->
+                        <div class="flex items-center gap-1 bg-stone-50 border border-stone-200 rounded-lg px-2 py-1 flex-1">
+                            <i data-lucide="clock" class="w-3.5 h-3.5 ${elder.isVisited ? 'text-stone-300' : 'text-stone-400'} shrink-0"></i>
+                            <input type="time" onchange="updateElderTimeStart(${elder.id}, this.value)" value="${timeStartVal}" ${elder.isVisited ? 'disabled' : ''}
+                                class="w-full text-[11px] font-semibold text-stone-600 bg-transparent focus:outline-none disabled:opacity-50 cursor-pointer" title="방문 시작 가능 시간">
+                            <span class="text-[10px] text-stone-400">~</span>
+                            <input type="time" onchange="updateElderTimeEnd(${elder.id}, this.value)" value="${timeEndVal}" ${elder.isVisited ? 'disabled' : ''}
+                                class="w-full text-[11px] font-semibold text-stone-600 bg-transparent focus:outline-none disabled:opacity-50 cursor-pointer" title="방문 종료 완료 시간">
+                        </div>
+                        
+                        <!-- 변경: 소요(미팅)시간 드롭다운 -->
+                        <div class="flex items-center gap-1 bg-stone-50 border border-stone-200 rounded-lg px-2 py-1 shrink-0">
+                            <i data-lucide="timer" class="w-3.5 h-3.5 ${elder.isVisited ? 'text-stone-300' : 'text-stone-400'} shrink-0"></i>
+                            <select onchange="updateElderDuration(${elder.id}, this.value)" ${elder.isVisited ? 'disabled' : ''}
+                                class="text-[11px] font-bold text-blue-600 bg-transparent focus:outline-none text-center disabled:opacity-50 cursor-pointer">
+                                <option value="5" ${elder.meetingDuration === 5 ? 'selected' : ''}>5분</option>
+                                <option value="10" ${elder.meetingDuration === 10 ? 'selected' : ''}>10분</option>
+                                <option value="15" ${elder.meetingDuration === 15 ? 'selected' : ''}>15분</option>
+                                <option value="20" ${elder.meetingDuration === 20 ? 'selected' : ''}>20분</option>
+                                <option value="25" ${elder.meetingDuration === 25 ? 'selected' : ''}>25분</option>
+                                <option value="30" ${elder.meetingDuration === 30 ? 'selected' : ''}>30분</option>
+                            </select>
+                        </div>
+                    </div>
+                `;
+                listContainer.appendChild(item);
+            });
+            safeCreateIcons();
+        }
+
+        function clearMapLayers() {
+            if (!map) return;
+            markersArray.forEach(m => m.setMap(null));
+            markersArray = [];
+            // 경로 선(routePolyline)은 resetRoutingState()에서 초기화하므로 여기서는 삭제하지 않음
+        }
+
+        function drawAllMarkers() {
+            if (!map) return;
+            clearMapLayers();
+
+            const centerContent = `<div class="marker-wrapper"><div class="custom-center-marker"><div class="pulse-ring"></div><span class="text-[10px]">센터</span></div></div>`;
+            const centerOverlay = new kakao.maps.CustomOverlay({
+                position: new kakao.maps.LatLng(CENTER_COORDS.lat, CENTER_COORDS.lng),
+                content: centerContent,
+                xAnchor: 0.5,
+                yAnchor: 0.5,
+                zIndex: 40
+            });
+            centerOverlay.setMap(map);
+            markersArray.push(centerOverlay);
+
+            // 지도에는 검색어와 상관없이 항상 기본 세트(누적 파악용)를 모두 표시합니다.
+            const displaySet = getBaseElders();
+            let bounds = new kakao.maps.LatLngBounds();
+            bounds.extend(new kakao.maps.LatLng(CENTER_COORDS.lat, CENTER_COORDS.lng));
+
+            displaySet.forEach(elder => {
+                let isOptimized = optimizedOrder.includes(elder.id) && !elder.isVisited;
+                let orderNum = optimizedOrder.indexOf(elder.id);
+                
+                let markerClass = "custom-elder-marker";
+                let markerContentText = elder.name ? elder.name.substring(0, 1) : "어"; 
+
+                // 상태에 따른 마커 스타일링 변경
+                if (elder.isVisited) {
+                    markerClass += " !bg-stone-200 !text-stone-500 !border-stone-300 opacity-80 shadow-none";
+                    markerContentText = `<i data-lucide="check" class="w-5 h-5 text-stone-400"></i>`;
+                } else if (isOptimized) {
+                    markerClass += " optimized";
+                    markerContentText = `<span class="text-sm font-bold">${orderNum + 1}</span>`; 
+                } else if (elder.active) {
+                    markerClass += " active";
+                }
+
+                // Add purple ring if grouped and not visited
+                let extraBadge = (elder.group && !elder.isVisited) ? `<div class="absolute -top-2 -right-2 bg-purple-100 border border-purple-300 text-purple-800 text-[8px] font-black px-1 rounded shadow-sm">${elder.group}</div>` : '';
+
+                // 핵심 수정: 위치 점핑(틀어짐) 방지를 위한 고정 크기 래퍼(Wrapper) 생성
+                const wrapperDiv = document.createElement('div');
+                wrapperDiv.className = 'marker-wrapper cursor-pointer';
+
+                const markerDiv = document.createElement('div');
+                markerDiv.className = `${markerClass} shadow-md`;
+                markerDiv.innerHTML = `${markerContentText}${extraBadge}`;
+                
+                wrapperDiv.appendChild(markerDiv);
+                
+                let timeText = formatTimeWindow(elder.timeStart, elder.timeEnd);
+                let groupText = elder.group ? `<span class="bg-purple-100 text-purple-800 text-[9px] px-1.5 py-0.5 rounded font-bold ml-1">${elder.group}</span>` : '';
+                let statusText = elder.isVisited ? `<span class="text-stone-500 text-[10px] font-bold ml-1">(방문완료)</span>` : '';
+
+                const popupStr = `
+                    <div class="kakaomap-popup min-w-[160px]">
+                        <div class="flex items-center gap-1 mb-1 flex-wrap">
+                            <h4 class="font-bold text-sm ${elder.isVisited ? 'text-stone-400 line-through' : 'text-stone-800'}">${elder.name}</h4>
+                            ${statusText}
+                            ${groupText}
+                            <span class="bg-amber-100 text-amber-800 text-[9px] px-1.5 py-0.5 rounded font-bold">${timeText}</span>
+                        </div>
+                        <p class="text-[11px] font-bold text-blue-600 mt-1">담당: ${elder.worker} 복지사 <span class="text-stone-400 font-normal">(미팅 ${elder.meetingDuration || 20}분)</span></p>
+                    </div>
+                `;
+                const popupOverlay = new kakao.maps.CustomOverlay({
+                    position: new kakao.maps.LatLng(elder.lat, elder.lng),
+                    content: popupStr,
+                    xAnchor: 0.5,
+                    yAnchor: 1.2,
+                    zIndex: 999
+                });
+
+                wrapperDiv.onmouseenter = () => popupOverlay.setMap(map);
+                wrapperDiv.onmouseleave = () => popupOverlay.setMap(null);
+                
+                // wrapper를 사용함으로써 내부 엘리먼트 크기가 CSS Transform으로 커져도 중심축이 이동하지 않음
+                const elderOverlay = new kakao.maps.CustomOverlay({
+                    position: new kakao.maps.LatLng(elder.lat, elder.lng),
+                    content: wrapperDiv,
+                    xAnchor: 0.5,
+                    yAnchor: 0.5,
+                    zIndex: isOptimized ? 50 : 30
+                });
+
+                elderOverlay.setMap(map);
+                markersArray.push(elderOverlay);
+                bounds.extend(new kakao.maps.LatLng(elder.lat, elder.lng));
+            });
+
+            if (displaySet.length > 0 && optimizedOrder.length === 0) {
+                map.setBounds(bounds);
+            }
+            safeCreateIcons();
+        }
+
+        // --- 오픈소스 기반 실제 도로망 탐색 API (OSRM) ---
+        // 클라이언트에서 카카오 길찾기 API를 직접 호출할 수 없는 기술적 한계를 우회하기 위해 무료 글로벌 경로 API 연동
+        async function getRoadPathOSRM(waypoints) {
+            // OSRM 좌표 형식은 '경도,위도' 순서입니다.
+            const coordsString = waypoints.map(wp => `${wp.lng},${wp.lat}`).join(';');
+            const url = `https://router.project-osrm.org/route/v1/driving/${coordsString}?overview=full&geometries=geojson`;
+            
+            try {
+                const response = await fetch(url);
+                const data = await response.json();
+                if (data.code === 'Ok' && data.routes.length > 0) {
+                    const geometryCoords = data.routes[0].geometry.coordinates;
+                    // GeoJSON의 [경도, 위도] 포맷을 카카오맵 [위도, 경도] 포맷으로 역변환
+                    return geometryCoords.map(c => new kakao.maps.LatLng(c[1], c[0]));
+                }
+            } catch(e) {
+                console.error("OSRM 도로 경로 탐색 실패, 직선 경로로 대체합니다.", e);
+            }
+            return null;
+        }
+
+        // 최단 경로 지도 위에 빨간 실선 그리기 기능 (도로망 적용)
+        async function drawRoutePathKakao(pathNodes) {
+            if (!map) return;
+            if (routePolyline) {
+                routePolyline.setMap(null);
+                routePolyline = null;
+            }
+
+            let waypoints = [{lat: CENTER_COORDS.lat, lng: CENTER_COORDS.lng}];
+            pathNodes.forEach(node => waypoints.push({lat: node.lat, lng: node.lng}));
+            if (document.getElementById('return-to-center').checked) {
+                waypoints.push({lat: CENTER_COORDS.lat, lng: CENTER_COORDS.lng});
+            }
+
+            // 혹시 도로망 데이터를 못가져올 경우를 대비한 기본 직선 좌표
+            let fallbackLinePath = waypoints.map(wp => new kakao.maps.LatLng(wp.lat, wp.lng));
+            
+            showLoading("실제 도로망 기반 경로 탐색 중...");
+            let roadPath = null;
+            
+            // OSRM은 1회 요청 시 경유지 개수 제한이 있으므로 안전하게 25개 이하일 때만 도로망 탐색 실행
+            if (waypoints.length <= 25) {
+                roadPath = await getRoadPathOSRM(waypoints);
+            }
+            hideLoading();
+
+            // 도로망 데이터가 있으면 도로망으로, 없으면 직선으로 설정
+            const finalLinePath = roadPath || fallbackLinePath;
+
+            // 시각적 강조를 위해 두껍고 선명한 빨간색 실선으로 지도 위에 도로 경로 표시
+            routePolyline = new kakao.maps.Polyline({
+                path: finalLinePath,
+                strokeWeight: 8, // 내비게이션처럼 굵게
+                strokeColor: '#FF0000', // 강렬한 빨간색
+                strokeOpacity: 0.8,
+                strokeStyle: 'solid'
+            });
+
+            routePolyline.setMap(map);
+            
+            let bounds = new kakao.maps.LatLngBounds();
+            fallbackLinePath.forEach(p => bounds.extend(p));
+            map.setBounds(bounds);
+        }
+
+        // --- 8. List Actions ---
+        function toggleElderActive(id) {
+            const elder = eldersData.find(e => e.id === id);
+            if (elder && !elder.isVisited) {
+                elder.active = !elder.active;
+            }
+            resetRoutingState();
+            renderElderList();
+            drawAllMarkers();
+            updateSelectionCount();
+        }
+
+        // '화면 목록 선택' 또는 '해제' 시 검색 결과(보이는)에만 적용
+        function toggleSelectAll(select) {
+            getSearchedElders().forEach(e => {
+                if(!e.isVisited) e.active = select;
+            });
+            resetRoutingState();
+            renderElderList();
+            drawAllMarkers();
+            updateSelectionCount();
+        }
+
+        // 숨겨진 모든 선택 상태를 완전히 초기화하는 기능
+        function clearAllSelections() {
+            getBaseElders().forEach(e => {
+                if(!e.isVisited) e.active = false;
+            });
+            resetRoutingState();
+            renderElderList();
+            drawAllMarkers();
+            updateSelectionCount();
+            showToast("숨겨진 누적 선택을 포함하여 모두 초기화되었습니다.", "info");
+        }
+
+        function updateElderTimeStart(id, val) {
+            const elder = eldersData.find(e => e.id === id);
+            if (elder) elder.timeStart = val ? val : "any";
+            resetRoutingState();
+            renderElderList();
+            drawAllMarkers();
+        }
+
+        function updateElderTimeEnd(id, val) {
+            const elder = eldersData.find(e => e.id === id);
+            if (elder) elder.timeEnd = val ? val : "any";
+            resetRoutingState();
+            renderElderList();
+            drawAllMarkers();
+        }
+
+        function updateElderDuration(id, val) {
+            const elder = eldersData.find(e => e.id === id);
+            let dur = parseInt(val);
+            if (isNaN(dur) || dur < 0) dur = 0;
+            if (elder) elder.meetingDuration = dur;
+            resetRoutingState();
+            renderElderList(); // 시간 변경 UI 갱신 위해 호출
+        }
+
+        function focusOnElder(lat, lng) {
+            if (map) {
+                map.panTo(new kakao.maps.LatLng(lat, lng));
+            }
+        }
+
+        function updateSelectionCount() {
+            // 검색 필터와 무관하게 Base 목록 안에서 누적된 모든 active 갯수를 측정
+            const count = getBaseElders().filter(e => e.active && !e.isVisited).length;
+            const element = document.getElementById('selection-counter');
+            if (element) {
+                element.innerText = `${count}명 누적 선택됨`;
+                // 시각적 강조 피드백
+                element.classList.add('bg-blue-100', 'text-blue-700');
+                element.classList.remove('bg-stone-100', 'text-stone-500');
+                setTimeout(() => {
+                    element.classList.remove('bg-blue-100', 'text-blue-700');
+                    element.classList.add('bg-stone-100', 'text-stone-500');
+                }, 500);
+            }
+        }
+
+        function resetRoutingState() {
+            optimizedOrder = [];
+            lastCalculationTimeline = [];
+            if(routePolyline) { routePolyline.setMap(null); routePolyline = null; }
+            document.getElementById('result-panel').classList.add('hidden');
+            document.getElementById('result-panel').classList.remove('flex');
+        }
+
+        // --- 9. Core Optimization TSP Logic (ADVANCED: Time Windows + Duration) ---
+        function getDistance(lat1, lon1, lat2, lon2) {
+            const R = 6371; 
+            const dLat = (lat2 - lat1) * Math.PI/180;
+            const dLon = (lon2 - lon1) * Math.PI/180;
+            const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+                Math.cos(lat1 * Math.PI/180) * Math.cos(lat2 * Math.PI/180) * Math.sin(dLon/2) * Math.sin(dLon/2);
+            return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a)));
+        }
+
+        // 문자열(10:30)을 십진수 시간(10.5)으로 변환
+        function timeStringToDecimal(timeStr) {
+            if (!timeStr || timeStr === 'any') return null;
+            let parts = timeStr.split(':');
+            return parseInt(parts[0]) + parseInt(parts[1]) / 60.0;
+        }
+
+        // 십진수 시간(10.5)을 시계열 문자열(10:30)로 포맷팅
+        function decimalToTimeString(decHour) {
+            let h = Math.floor(decHour);
+            let m = Math.round((decHour - h) * 60);
+            if (m >= 60) { h += 1; m -= 60; }
+            if (h >= 24) { h -= 24; } // 자정 넘어갈 경우 대비
+            return `${h < 10 ? '0'+h : h}:${m < 10 ? '0'+m : m}`;
+        }
+
+        async function optimizeRoute() {
+            if (!map) { showToast("카카오맵이 로드되지 않았습니다.", "error"); return; }
+            
+            const activeElders = getBaseElders().filter(e => e.active && !e.isVisited);
+            
+            if (activeElders.length === 0) {
+                showToast("최단동선을 수립할 대상 어르신을 1명 이상 체크해주세요!", 'error');
+                return;
+            }
+
+            let currentTime = 9.0; // 아침 9시 센터 출발 기준
+            let current = { lat: CENTER_COORDS.lat, lng: CENTER_COORDS.lng, name: "센터" };
+            let unvisited = [...activeElders];
+            let finalPath = [];
+            let timeline = [];
+
+            while (unvisited.length > 0) {
+                let bestIdx = -1, lowestCost = Infinity, bestArr = 0, bestDep = 0, bestWaitStart = 0;
+
+                for (let i = 0; i < unvisited.length; i++) {
+                    let cand = unvisited[i];
+                    let dist = getDistance(current.lat, current.lng, cand.lat, cand.lng);
+                    
+                    // 평균 시내 주행속도 (약 20km/h 가정) + 안전 여유 계수 1.5배 적용하여 소요시간(시간) 산출
+                    let travelTime = (dist * 1.5) / 20.0; 
+                    let arrivalTime = currentTime + travelTime;
+                    
+                    let wait = 0, penalty = 0;
+                    let actualMeetingStart = arrivalTime;
+
+                    if (cand.timeStart !== 'any' || cand.timeEnd !== 'any') {
+                        let prefStart = timeStringToDecimal(cand.timeStart);
+                        let prefEnd = timeStringToDecimal(cand.timeEnd);
+                        
+                        if (prefStart === null) prefStart = 0;
+                        if (prefEnd === null) prefEnd = 24;
+                        if (prefEnd < prefStart) prefEnd = prefStart; // 비정상 구간 보정
+
+                        if (arrivalTime < prefStart) {
+                            wait = prefStart - arrivalTime; // 일찍 도착하여 대기하는 시간
+                            actualMeetingStart = prefStart;
+                        } else if (arrivalTime > prefEnd) {
+                            penalty = arrivalTime - prefEnd; // 지각 시간 (패널티 부과)
+                        }
+                    }
+                    
+                    // 비용(Cost) 모델 가중치 부여:
+                    // 1. 거리가 멀면 안좋음 (x2)
+                    // 2. 대기시간(버리는 시간) 안좋음 (x15)
+                    // 3. 지각(신뢰도 하락)은 매우 치명적 (x200) -> 겹치는 시간대 충돌 시 가장 덜 늦는 사람부터 감
+                    let cost = (dist * 2) + (wait * 15) + (penalty * 200); 
+                    
+                    let meetingDurMinutes = cand.meetingDuration || 20; // 지정된 미팅시간 (기본 20분)
+                    let meetingTimeHours = meetingDurMinutes / 60.0;
+                    
+                    let departureTime = actualMeetingStart + meetingTimeHours;
+
+                    if (cost < lowestCost) {
+                        lowestCost = cost; 
+                        bestIdx = i;
+                        bestArr = arrivalTime; // 물리적 도착 시각
+                        bestWaitStart = actualMeetingStart; // 실제 미팅 시작 시각
+                        bestDep = departureTime; // 다음 장소로 출발 시각
+                    }
+                }
+
+                let nextE = unvisited[bestIdx];
+                finalPath.push(nextE);
+                timeline.push({
+                    elderId: nextE.id, name: nextE.name, group: nextE.group,
+                    arrival: decimalToTimeString(bestArr),
+                    meetingStart: decimalToTimeString(bestWaitStart),
+                    departure: decimalToTimeString(bestDep),
+                    meetingDuration: nextE.meetingDuration || 20,
+                    timeStart: nextE.timeStart,
+                    timeEnd: nextE.timeEnd
+                });
+                
+                currentTime = bestDep; // 다음 대상자의 출발 시각을 최신화
+                current = nextE;
+                unvisited.splice(bestIdx, 1);
+            }
+
+            optimizedOrder = finalPath.map(e => e.id);
+            
+            const isReturn = document.getElementById('return-to-center').checked;
+            if (isReturn) {
+                let travelBack = (getDistance(current.lat, current.lng, CENTER_COORDS.lat, CENTER_COORDS.lng) * 1.5) / 20.0;
+                timeline.push({ 
+                    elderId: 0, name: "센터 복귀 완료", 
+                    arrival: decimalToTimeString(currentTime + travelBack), 
+                    meetingStart: decimalToTimeString(currentTime + travelBack),
+                    departure: "-", timeSlot: "any", meetingDuration: 0 
+                });
+            }
+            
+            lastCalculationTimeline = timeline;
+            
+            drawAllMarkers(); // 마커 상태를 먼저 갱신
+            await drawRoutePathKakao(finalPath); // 비동기 도로망 그리기 실행 대기
+            renderElderList(); 
+            buildResultPanel(finalPath, isReturn);
+            setupSharingInfo(); 
+
+            try { confetti({ particleCount: 100, spread: 70, origin: { y: 0.8 }, colors: ['#10b981', '#fbbf24'] }); } catch(e){}
+            showToast("미팅 시간과 예약 시간을 모두 종합한 지능형 최단 동선이 수립되었습니다!", 'success');
+        }
+
+        function buildResultPanel(finalPath, isReturn) {
+            const panel = document.getElementById('result-panel');
+            panel.classList.remove('hidden'); panel.classList.add('flex');
+
+            document.getElementById('result-title').innerText = `총 ${finalPath.length}가구 방문 최적 동선`;
+            
+            const flow = document.getElementById('timeline-flow');
+            flow.innerHTML = `
+                <div class="flex items-center gap-3">
+                    <div class="w-2.5 h-2.5 rounded-full bg-blue-500 relative z-10"></div>
+                    <div class="flex-1 flex justify-between bg-stone-50 px-3 py-1.5 rounded-xl border border-stone-200"><span class="font-bold text-sm">센터 출발</span><span class="font-bold text-blue-600">09:00</span></div>
+                </div>
+            `;
+            
+            lastCalculationTimeline.forEach(t => {
+                const limitTxt = formatTimeWindow(t.timeStart, t.timeEnd);
+                const groupTxt = t.group ? `<span class="bg-purple-100 text-purple-700 px-1 py-0.5 rounded text-[8px] font-bold shadow-sm align-middle mx-1">${t.group}</span>` : '';
+                
+                // 대기 여부에 따라 텍스트 표시 다르게 적용
+                let arrText = t.arrival;
+                if (t.arrival !== t.meetingStart && t.elderId !== 0) {
+                     arrText = `${t.arrival} <span class="text-[10px] font-normal text-stone-400">(${t.meetingStart} 까지 대기)</span>`;
+                }
+
+                if (t.elderId === 0) { // 센터 복귀 케이스
+                    flow.innerHTML += `
+                        <div class="flex items-start gap-3 relative mt-2 opacity-80">
+                            <div class="w-2 h-2 rounded-full bg-stone-400 mt-2.5 relative z-10"></div>
+                            <div class="flex-1 bg-stone-50 p-3 rounded-xl border border-stone-200 flex flex-col sm:flex-row justify-between gap-1 shadow-sm">
+                                <div><span class="font-bold text-stone-800 text-sm">${t.name}</span></div>
+                                <div class="text-right text-xs"><span class="text-stone-400">최종 도착 시각 </span><span class="font-bold text-emerald-600">${t.arrival}</span></div>
+                            </div>
+                        </div>
+                    `;
+                } else {
+                    flow.innerHTML += `
+                        <div class="flex items-start gap-3 relative mt-2">
+                            <div class="w-2 h-2 rounded-full bg-stone-400 mt-2.5 relative z-10"></div>
+                            <div class="flex-1 bg-white p-3 rounded-xl border border-stone-100 flex flex-col sm:flex-row justify-between gap-1 shadow-sm">
+                                <div>
+                                    <span class="font-bold text-stone-800 text-sm">${t.name}</span>${groupTxt}
+                                    <div class="text-[10px] text-stone-500 mt-0.5">예약: <span class="font-bold text-rose-500">${limitTxt}</span> | 체류 미팅: <span class="font-bold text-blue-500">${t.meetingDuration}분</span></div>
+                                </div>
+                                <div class="text-right text-xs mt-1 sm:mt-0">
+                                    <div><span class="text-stone-400">도착 </span><span class="font-bold text-emerald-600">${arrText}</span></div>
+                                    <div class="mt-0.5"><span class="text-stone-400">출발 </span><span class="font-bold text-blue-600">${t.departure}</span></div>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                }
+            });
+        }
+
+        // --- 10. Social Worker Sharing (SMS & KakaoTalk) ---
+        function getShareTargetWorker() {
+            if (currentWorkerFilter !== 'all') {
+                return workersData.find(w => w.name === currentWorkerFilter) || null;
+            }
+            if (workersData.length > 0) return workersData[0];
+            return null;
+        }
+
+        function setupSharingInfo() {
+            const worker = getShareTargetWorker();
+            document.getElementById('share-target-name').innerText = worker ? `${worker.name} 복지사` : "수신자 미지정";
+            document.getElementById('share-target-phone').innerText = worker ? worker.phone : "연락처 없음";
+        }
+
+        function generateShareText() {
+            let worker = getShareTargetWorker();
+            let name = worker ? worker.name : '통합';
+            
+            let text = `[온길 플래너] 최적 방문 일정표\n담당: ${name} 복지사님\n\n`;
+            text += `09:00 - 센터 출발\n`;
+            lastCalculationTimeline.forEach(t => {
+                if(t.elderId === 0) {
+                    text += `${t.arrival} - 센터 복귀\n`;
+                } else {
+                    let waitInfo = (t.arrival !== t.meetingStart) ? ` (대기후 ${t.meetingStart} 시작)` : '';
+                    text += `${t.arrival}${waitInfo} - ${t.name} 방문 (체류 ${t.meetingDuration}분)\n`;
+                }
+            });
+            text += `\n안전 운전하세요!`;
+            return text;
+        }
+
+        function sendToSMS() {
+            const worker = getShareTargetWorker();
+            if(!worker || !worker.phone) {
+                showToast("대상 복지사의 연락처가 등록되어 있지 않습니다. Step 1에서 등록해주세요.", "error");
+                return;
+            }
+            const text = generateShareText();
+            window.location.href = `sms:${worker.phone.replace(/[^0-9]/g, '')}?body=${encodeURIComponent(text)}`;
+            showToast("문자 앱을 호출했습니다.", "info");
+        }
+
+        function sendToKakao() {
+            if (!Kakao.isInitialized()) {
+                showToast("카카오맵 JS 키가 활성화되지 않았습니다. 지도를 먼저 활성화해주세요.", "error");
+                return;
+            }
+            const text = generateShareText();
+            const worker = getShareTargetWorker();
+            const wName = worker ? worker.name : "복지사";
+
+            Kakao.Share.sendDefault({
+                objectType: 'text',
+                text: text,
+                link: {
+                    mobileWebUrl: 'https://ongil.app',
+                    webUrl: 'https://ongil.app'
+                },
+                buttonTitle: '일정 확인하기'
+            });
+            showToast(`${wName}님 카카오톡으로 공유 창을 열었습니다.`, "success");
+        }
+
+        function copyRouteText() {
+            const text = generateShareText();
+            try {
+                navigator.clipboard.writeText(text).then(() => showToast("일정 텍스트가 복사되었습니다."));
+            } catch(e) {
+                const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta);
+                ta.select(); document.execCommand('copy'); document.body.removeChild(ta);
+                showToast("일정 텍스트가 복사되었습니다.");
+            }
+        }
+
+        // --- 11. Sample Data Loader for Empty Deployment ---
+        async function loadSampleData() {
+            if(!map) { showToast("카카오 지도를 먼저 활성화해주세요.", "error"); return; }
+            if(workersData.length === 0) {
+                workersData = [
+                    { name: "김민지", phone: "010-1234-5678" },
+                    { name: "박정수", phone: "010-8765-4321" }
+                ];
+                syncWorkerUI();
+            }
+
+            // 샘플 데이터 시간/미팅시간(분) 업데이트 적용
+            const samples = [
+                { id: 1, name: "이복순 어르신", address: "대구 북구 산격동 1370-1", worker: "김민지", timeStart: "10:30", timeEnd: "11:30", dur: 30 },
+                { id: 2, name: "박영수 어르신", address: "대구 북구 복현동 302", worker: "김민지", timeStart: "10:00", timeEnd: "11:00", dur: 20 },
+                { id: 3, name: "최길자 어르신", address: "대구 북구 검단동 831", worker: "박정수", timeStart: "any", timeEnd: "any", dur: 15 }
+            ];
+
+            showLoading("샘플 주소 카카오 지오코딩 처리 중...");
+            for(let s of samples) {
+                let loc = await geocodeKakaoPromise(s.address);
+                eldersData.push({
+                    id: nextCustomId++,
+                    name: s.name, address: s.address, worker: s.worker,
+                    lat: loc.lat, lng: loc.lng, active: true, 
+                    timeStart: s.timeStart, timeEnd: s.timeEnd, meetingDuration: s.dur, group: null, isVisited: false
+                });
+                await new Promise(r => setTimeout(r, 100)); 
+            }
+            hideLoading();
+
+            autoGroupElders('all'); // Auto group loaded sample data
+            resetRoutingState();
+            renderElderList();
+            drawAllMarkers();
+            updateSelectionCount();
+            showToast("정밀 시간 데이터가 포함된 샘플 데이터가 로드되었습니다.", "success");
+        }
+
+        // --- 12. CSV Upload & Parsing System ---
+        function setupDragAndDrop() {
+            const dropZone = document.getElementById('drop-zone');
+            const fileInput = document.getElementById('csv-file-input');
+            if (!dropZone || !fileInput) return;
+
+            dropZone.addEventListener('click', () => fileInput.click());
+            dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('border-emerald-500', 'bg-emerald-50/20'); });
+            dropZone.addEventListener('dragleave', () => { dropZone.classList.remove('border-emerald-500', 'bg-emerald-50/20'); });
+            dropZone.addEventListener('drop', (e) => {
+                e.preventDefault();
+                dropZone.classList.remove('border-emerald-500', 'bg-emerald-50/20');
+                if (e.dataTransfer.files.length > 0) processUploadedFile(e.dataTransfer.files[0]);
+            });
+            fileInput.addEventListener('change', (e) => {
+                if (e.target.files.length > 0) processUploadedFile(e.target.files[0]);
+            });
+        }
+
+        function processUploadedFile(file) {
+            if(!map) { showToast("카카오 지도를 먼저 활성화해주세요.", "error"); return; }
+            const statusDiv = document.getElementById('file-status');
+            if(statusDiv) {
+                statusDiv.classList.remove('hidden');
+                statusDiv.classList.add('flex');
+            }
+            document.getElementById('loaded-file-name').innerText = file.name;
+
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                currentFileBuffer = e.target.result;
+                parseCSVWithEncoding(currentFileBuffer);
+            };
+            reader.readAsArrayBuffer(file);
+        }
+
+        function parseCSVWithEncoding(arrayBuffer, forcedEncoding = null) {
+            let encoding = forcedEncoding;
+            let decodedText = "";
+
+            if (!encoding) {
+                const utf8Decoder = new TextDecoder('utf-8');
+                decodedText = utf8Decoder.decode(arrayBuffer);
+                if (decodedText.includes('\uFFFD')) {
+                    const euckrDecoder = new TextDecoder('euc-kr');
+                    decodedText = euckrDecoder.decode(arrayBuffer);
+                    encoding = 'euc-kr';
+                } else {
+                    encoding = 'utf-8';
+                }
+            } else {
+                const decoder = new TextDecoder(encoding);
+                decodedText = decoder.decode(arrayBuffer);
+            }
+
+            updateEncodingUI(encoding);
+            parseCSVText(decodedText);
+        }
+
+        function updateEncodingUI(encoding) {
+            const btnUtf8 = document.getElementById('btn-enc-utf8');
+            const btnEuckr = document.getElementById('btn-enc-euckr');
+            if (!btnUtf8 || !btnEuckr) return;
+            if (encoding === 'utf-8') {
+                btnUtf8.className = "px-2.5 py-1 rounded-md text-[10px] font-bold bg-emerald-600 text-white shadow-sm transition-all";
+                btnEuckr.className = "px-2.5 py-1 rounded-md text-[10px] font-bold bg-transparent text-stone-500 hover:text-stone-800 transition-all";
+            } else {
+                btnUtf8.className = "px-2.5 py-1 rounded-md text-[10px] font-bold bg-transparent text-stone-500 hover:text-stone-800 transition-all";
+                btnEuckr.className = "px-2.5 py-1 rounded-md text-[10px] font-bold bg-emerald-600 text-white shadow-sm transition-all";
+            }
+        }
+
+        function forceEncoding(encoding) {
+            if (!currentFileBuffer) return;
+            parseCSVWithEncoding(currentFileBuffer, encoding);
+            showToast(`인코딩을 [${encoding.toUpperCase()}]로 변경했습니다.`, 'info');
+        }
+
+        function splitCSVRow(rowText) {
+            let cols = []; let current = ""; let inQuotes = false;
+            for (let i = 0; i < rowText.length; i++) {
+                let char = rowText[i];
+                if (char === '"') inQuotes = !inQuotes;
+                else if (char === ',' && !inQuotes) { cols.push(current); current = ""; }
+                else current += char;
+            }
+            cols.push(current);
+            return cols;
+        }
+
+        async function parseCSVText(text) {
+            const rows = text.split('\n').filter(r => r.trim().length > 0);
+            if (rows.length === 0) { showToast("CSV 파일이 비어 있습니다.", "error"); return; }
+
+            let nameIdx = 0, workerIdx = 1, phoneIdx = 2, addrIdx = 3;
+            const headers = splitCSVRow(rows[0]).map(h => h.trim().toLowerCase());
+            let hasHeaders = false;
+
+            headers.forEach((h, i) => {
+                if (h.includes("이름") || h.includes("성함") || h.includes("대상자")) { nameIdx = i; hasHeaders = true; }
+                else if (h.includes("복지사") || h.includes("담당")) { workerIdx = i; hasHeaders = true; }
+                else if (h.includes("전화") || h.includes("연락처") || h.includes("폰")) { phoneIdx = i; hasHeaders = true; }
+                else if (h.includes("주소") || h.includes("거주지")) { addrIdx = i; hasHeaders = true; }
+            });
+
+            let startIndex = hasHeaders ? 1 : 0;
+            let parsedElders = [];
+            const rowsToProcess = rows.slice(startIndex, startIndex + 50); 
+            const totalToProcess = rowsToProcess.length;
+
+            if (totalToProcess === 0) { showToast("변환할 데이터가 없습니다.", "error"); return; }
+
+            showLoading(`CSV 연동 중... 총 ${totalToProcess}명 주소 변환 중`);
+
+            for (let i = 0; i < totalToProcess; i++) {
+                let cols = splitCSVRow(rowsToProcess[i]);
+                if (cols.length >= 2) {
+                    let name = cols[nameIdx] ? cols[nameIdx].trim() : `대상자 ${i + 1}`;
+                    let workerFromCSV = cols[workerIdx] ? cols[workerIdx].trim() : "";
+                    let addr = cols[addrIdx] ? cols[addrIdx].trim() : "주소 없음";
+
+                    // 핵심 수정사항: 선택된 사회복지사가 있으면 그 복지사에게 종속, 아니면 CSV 담당자
+                    let assignedWorker = "미정";
+                    if (currentWorkerFilter !== 'all') {
+                        assignedWorker = currentWorkerFilter;
+                    } else {
+                        assignedWorker = workerFromCSV ? workerFromCSV : "미정";
+                    }
+
+                    document.getElementById('map-loader-text').innerText = `[${i+1}/${totalToProcess}] ${name} 님 주소 매핑 중...`;
+                    
+                    let loc = { lat: CENTER_COORDS.lat, lng: CENTER_COORDS.lng, fallback: true };
+                    if(addr !== "주소 없음") {
+                        loc = await geocodeKakaoPromise(addr);
+                    }
+
+                    parsedElders.push({
+                        id: nextCustomId++,
+                        name: name.endsWith("어르신") ? name : name + " 어르신",
+                        address: addr, worker: assignedWorker, lat: loc.lat, lng: loc.lng,
+                        active: true, timeStart: "any", timeEnd: "any", meetingDuration: 20, isFallback: loc.fallback || false,
+                        group: null,
+                        isVisited: false // 기본적으로 방문 전 상태
+                    });
+
+                    await new Promise(r => setTimeout(r, 100)); 
+                }
+            }
+            hideLoading();
+
+            if (parsedElders.length > 0) {
+                eldersData = eldersData.concat(parsedElders);
+                
+                // CSV 업로드 직후 자동으로 전체 그룹 갱신
+                autoGroupElders('all');
+                
+                resetRoutingState();
+                renderElderList();
+                drawAllMarkers();
+                updateSelectionCount();
+                
+                let msg = currentWorkerFilter !== 'all' ? 
+                    `성공: [${currentWorkerFilter}] 복지사 명단에 ${parsedElders.length}명의 어르신이 추가되었습니다!` :
+                    `성공: 총 ${parsedElders.length}명의 어르신 데이터가 추가되었습니다!`;
+                showToast(msg, 'success');
+            } else {
+                showToast("데이터를 찾을 수 없습니다. 열 형식을 점검해 주세요.", 'error');
+            }
+        }
+
+        // --- 13. Base Setup ---
+        window.addEventListener('DOMContentLoaded', () => {
+            safeCreateIcons();
+            
+            let currentDomain = window.location.origin;
+            if (currentDomain === 'null' || currentDomain.includes('file://')) {
+                currentDomain = "파일 로컬 실행 환경 (file://)";
+            }
+            const domainDisplay = document.getElementById('current-domain-display');
+            if (domainDisplay) {
+                domainDisplay.innerText = currentDomain;
+            }
+            
+            const keyInputEl = document.getElementById('kakao-js-key-input');
+            if(keyInputEl) {
+                keyInputEl.addEventListener('keypress', function (e) {
+                    if (e.key === 'Enter') {
+                        initializeKakaoSDK();
+                    }
+                });
+            }
+            
+            setupDragAndDrop(); 
+        });
+        
+    </script>
+</body>
+</html>
